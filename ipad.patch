@@ -1,0 +1,433 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2afcf81..4458a2b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -3,7 +3,26 @@ project(cm0102-mac VERSION 0.5.0 LANGUAGES C)
+ 
+ set(CMAKE_C_STANDARD 11)
+ 
+-find_package(SDL2 REQUIRED)
++# Experimental source-only iPadOS build, deliberately opt-in. Desktop targets
++# keep their existing dependency and behaviour.
++option(CM0102_IOS "Build the original recompiled game as an iPadOS app" OFF)
++if(CM0102_IOS)
++    if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
++        message(FATAL_ERROR "CM0102_IOS requires -DCMAKE_SYSTEM_NAME=iOS and Xcode")
++    endif()
++    set(CM0102_SDL2_SOURCE_DIR "" CACHE PATH "SDL2 2.32.10 source checkout")
++    if(NOT EXISTS "${CM0102_SDL2_SOURCE_DIR}/CMakeLists.txt")
++        message(FATAL_ERROR "Set CM0102_SDL2_SOURCE_DIR to an SDL2 source checkout")
++    endif()
++    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
++    set(SDL_STATIC ON CACHE BOOL "" FORCE)
++    set(SDL_TEST OFF CACHE BOOL "" FORCE)
++    add_subdirectory("${CM0102_SDL2_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/sdl2" EXCLUDE_FROM_ALL)
++    set(SDL2_INCLUDE_DIRS "${CM0102_SDL2_SOURCE_DIR}/include" "${CMAKE_BINARY_DIR}/sdl2/include")
++    set(SDL2_LIBRARIES SDL2::SDL2main SDL2::SDL2-static)
++else()
++    find_package(SDL2 REQUIRED)
++endif()
+ 
+ add_executable(cm0102
+     src/main.c
+@@ -408,7 +427,7 @@ if(EXISTS "${CM0102_EXE}")
+     if(WIN32)
+         include(packaging/windows/windows.cmake)
+     else()
+-        if(APPLE)
++        if(APPLE AND NOT CM0102_IOS)
+             target_link_options(cm0102_recomp PRIVATE "LINKER:-stack_size,0x10000000")
+         endif()
+         target_link_libraries(cm0102_recomp PRIVATE ${SDL2_LIBRARIES} m)
+@@ -422,7 +441,7 @@ endif()
+ #   cmake --build build --target mac_dmg
+ # tools/mac/make_app.sh builds the app for arm64 and x86_64, joins them with lipo, bundles SDL2, signs ad
+ # hoc and writes the .dmg. tools/mac/check_package.py checks the result (target mac_check).
+-if(APPLE AND TARGET cm0102_recomp)
++if(APPLE AND NOT CM0102_IOS AND TARGET cm0102_recomp)
+     set(CM0102_GAME_DIR "" CACHE PATH "Folder with the clean files (cm0102.exe, Data, Pictures) for the Mac app")
+     set(CM0102_ICNS "" CACHE FILEPATH "Optional .icns file for the app icon. No icon is committed.")
+     set(CM0102_SDL2_PREFIX_ARM64 "/opt/homebrew" CACHE PATH "SDL2 prefix (lib and include) built for arm64")
+@@ -446,3 +465,67 @@ if(APPLE AND TARGET cm0102_recomp)
+         COMMENT "Checking the Mac download"
+         VERBATIM USES_TERMINAL)
+ endif()
++
++# Bundles the user's genuine 3.9.68 game files as read-only assets. The Windows
++# .exe supplies original data and resources; its instructions are never executed.
++if(CM0102_IOS AND TARGET cm0102_recomp)
++    set(CM0102_GAME_DIR "" CACHE PATH "Clean original game files (cm0102.exe and Data/)")
++    if(NOT EXISTS "${CM0102_GAME_DIR}/cm0102.exe" OR NOT IS_DIRECTORY "${CM0102_GAME_DIR}/Data")
++        message(FATAL_ERROR "CM0102_GAME_DIR must contain the clean cm0102.exe and Data/")
++    endif()
++    set(CM0102_IOS_BUNDLE_ID "local.cm0102.ipad" CACHE STRING "Unique bundle ID for personal signing")
++    set(CM0102_IOS_DISPLAY_NAME "CM 01-02" CACHE STRING "Home-screen name")
++    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/ios")
++    configure_file("${CMAKE_SOURCE_DIR}/ios/Info.plist.in"
++                   "${CMAKE_BINARY_DIR}/ios/Info.plist" @ONLY)
++    set_target_properties(cm0102_recomp PROPERTIES
++        MACOSX_BUNDLE TRUE
++        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_BINARY_DIR}/ios/Info.plist"
++        MACOSX_BUNDLE_GUI_IDENTIFIER "${CM0102_IOS_BUNDLE_ID}"
++        XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "2"
++        XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${CM0102_IOS_BUNDLE_ID}"
++        XCODE_ATTRIBUTE_CODE_SIGN_STYLE "Automatic"
++        XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "17.0"
++        XCODE_ATTRIBUTE_ENABLE_BITCODE "NO"
++        XCODE_GENERATE_SCHEME TRUE
++    )
++    target_compile_definitions(cm0102_recomp PRIVATE CM0102_IOS=1)
++    # Include original game data in Xcode's signed app resources.
++    file(GLOB_RECURSE CM0102_IPAD_RESOURCES
++        CONFIGURE_DEPENDS
++        LIST_DIRECTORIES false
++        "${CM0102_GAME_DIR}/*"
++    )
++
++    foreach(GAME_FILE IN LISTS CM0102_IPAD_RESOURCES)
++        file(RELATIVE_PATH GAME_REL
++            "${CM0102_GAME_DIR}" "${GAME_FILE}"
++        )
++
++        get_filename_component(GAME_SUBDIR "${GAME_REL}" DIRECTORY)
++
++        if(GAME_SUBDIR STREQUAL "")
++            set(GAME_DEST "Resources")
++        else()
++            set(GAME_DEST "Resources/${GAME_SUBDIR}")
++        endif()
++
++        set_source_files_properties("${GAME_FILE}"
++            PROPERTIES MACOSX_PACKAGE_LOCATION "${GAME_DEST}"
++        )
++    endforeach()
++
++    target_sources(cm0102_recomp PRIVATE ${CM0102_IPAD_RESOURCES})
++
++    # Keep optional season archives separate from the verified original data.
++    set(CM0102_IPAD_SEASONS_DIR "${CMAKE_SOURCE_DIR}/build/ios/Seasons" CACHE PATH
++        "Folder containing Bosman Edition season ZIPs")
++    file(GLOB IPAD_SEASON_FILES CONFIGURE_DEPENDS LIST_DIRECTORIES false
++        "${CM0102_IPAD_SEASONS_DIR}/*.zip")
++    foreach(TABLE IN ITEMS rules names clubs club_records)
++        list(APPEND IPAD_SEASON_FILES "${CMAKE_BINARY_DIR}/seasons/${TABLE}.tsv")
++    endforeach()
++    set_source_files_properties(${IPAD_SEASON_FILES} PROPERTIES
++        MACOSX_PACKAGE_LOCATION "Resources/Seasons")
++    target_sources(cm0102_recomp PRIVATE ${IPAD_SEASON_FILES})
++endif()
+diff --git a/src/recomp_rt/host/posix.c b/src/recomp_rt/host/posix.c
+index ac56266..fa6c8da 100644
+--- a/src/recomp_rt/host/posix.c
++++ b/src/recomp_rt/host/posix.c
+@@ -220,6 +220,11 @@ void host_display_notes(char *out, size_t room)
+  * path on one line; a cancel gives no line. */
+ int host_pick_folder(const char *title, char *out, size_t room)
+ {
++#ifdef CM0102_IOS
++    /* The Mac AppleScript folder picker cannot run in the iPad sandbox. */
++    (void)title; (void)out; (void)room;
++    return -1;
++#else
+     char cmd[512];
+ #ifdef __APPLE__
+     snprintf(cmd, sizeof cmd, "osascript -e 'POSIX path of (choose folder with prompt \"%s\")' 2>/dev/null", title);
+@@ -243,4 +248,5 @@ int host_pick_folder(const char *title, char *out, size_t room)
+     if (!n || n >= room) return 0;
+     memcpy(out, line, n + 1);
+     return 1;
++#endif
+ }
+diff --git a/src/recomp_rt/win/files.c b/src/recomp_rt/win/files.c
+index e3bfd54..df7cee1 100644
+--- a/src/recomp_rt/win/files.c
++++ b/src/recomp_rt/win/files.c
+@@ -1057,7 +1057,22 @@ enum { SAV_ALL, SAV_SKIP, SAV_ONLY };      /* which names of a folder a find tak
+ static void find_add_dir(Find *f, const char *host, const char *mask, int is_root, int sav)
+ {
+     HostDir *d = host_opendir(host);
+-    if (!d) return;
++    if (!d) {
++        /* iPadOS allows access to our app bundle but not enumeration of its parent.
++         * The original's directory check (0x90bf90) uses FindFirstFileA on the
++         * bundle itself. An exact lookup must not require listing that parent. */
++        if (!*mask || strpbrk(mask, "*?")) return;
++        if ((sav == SAV_SKIP && has_sav_ending(mask)) || (sav == SAV_ONLY && !has_sav_ending(mask))) return;
++        if (is_root && (!strcmp(mask, ".") || !strcmp(mask, ".."))) return;
++        char path[2400];
++        if ((size_t)snprintf(path, sizeof path, "%s/%s", host, mask) >= sizeof path || !exists(path)) return;
++        for (int i = 0; i < f->count; i++) if (!strcasecmp(f->names[i], mask)) return;
++        f->names = realloc(f->names, sizeof(char *) * (size_t)(f->count + 1));
++        f->paths = realloc(f->paths, sizeof(char *) * (size_t)(f->count + 1));
++        f->names[f->count] = strdup(mask);
++        f->paths[f->count++] = strdup(path);
++        return;
++    }
+     const char *name;
+     while ((name = host_readdir(d))) {
+         if (is_root && (!strcmp(name, ".") || !strcmp(name, ".."))) continue;
+diff --git a/src/recomp_rt/win/main.c b/src/recomp_rt/win/main.c
+index bb32e99..aadd6d7 100644
+--- a/src/recomp_rt/win/main.c
++++ b/src/recomp_rt/win/main.c
+@@ -138,6 +138,11 @@ int main(int argc, char **argv)
+      * so that window.txt, the first window size and the mouse keep their units. It must come before
+      * SDL_Init. */
+     SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "1");
++#endif
++#ifdef CM0102_IOS
++    /* Let SDL2 translate each finger tap to the original game's mouse input. */
++    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
++    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+ #endif
+     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+         fprintf(stderr, "cm0102_recomp: SDL_Init: %s\n", SDL_GetError());
+diff --git a/src/recomp_rt/win/user32.c b/src/recomp_rt/win/user32.c
+index 8f0bf55..bec026d 100644
+--- a/src/recomp_rt/win/user32.c
++++ b/src/recomp_rt/win/user32.c
+@@ -42,6 +42,21 @@ uint32_t win_hwnd = 0x00010010u;
+ #define DESKTOP_HWND 0x00010001u
+ 
+ static SDL_Window *window;
++#ifdef CM0102_IOS
++static int ios_text_wanted = -1;
++
++/* Follow the original game's active text entry, rather than requesting the
++ * software keyboard before the startup screens have finished. */
++static void sync_ios_keyboard(void)
++{
++    if (!window || !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) return;
++    int wanted = keys_typing();
++    if (wanted == ios_text_wanted) return;
++    ios_text_wanted = wanted;
++    if (wanted) SDL_StartTextInput();
++    else SDL_StopTextInput();
++}
++#endif
+ static SDL_Renderer *renderer;
+ static SDL_Texture *texture;
+ SDL_Window *win_sdl_window(void) { return window; }
+@@ -85,6 +100,42 @@ static void post_mouse(uint32_t msg, int x, int y)
+     post(msg, (uint32_t)buttons, mouse_lparam());
+ }
+ 
++#ifdef CM0102_IOS
++/* SDL supplies normal left-mouse events for touch. Holding still for half a
++ * second changes that press into a right drag, for tactics run arrows. Quick
++ * taps and drags keep their existing left-button behaviour. */
++static struct { int held, right, moved, x, y; uint64_t at; } ios_hold;
++
++static void ios_hold_motion(int x, int y)
++{
++    if (!ios_hold.held || ios_hold.right) return;
++    int slop = (int)rt_screen_w * 10 / 800;
++    if (abs(x - ios_hold.x) > slop || abs(y - ios_hold.y) > slop)
++        ios_hold.moved = 1;
++}
++
++static void ios_hold_poll(uint64_t now)
++{
++    if (!ios_hold.held || ios_hold.right || ios_hold.moved ||
++        now - ios_hold.at < 500 || !(buttons & 1)) return;
++    buttons &= ~1;
++    post_mouse(WM_LBUTTONUP, ios_hold.x, ios_hold.y);
++    buttons |= 2;
++    post_mouse(WM_RBUTTONDOWN, ios_hold.x, ios_hold.y);
++    ios_hold.right = 1;
++}
++
++static void ios_hold_cancel(void)
++{
++    if (ios_hold.held) {
++        int bit = ios_hold.right ? 2 : 1;
++        buttons &= ~bit;
++        post_mouse(ios_hold.right ? WM_RBUTTONUP : WM_LBUTTONUP, mouse_x, mouse_y);
++    }
++    memset(&ios_hold, 0, sizeof ios_hold);
++}
++#endif
++
+ /* The scaling of the picture to the window (winscale.h). SDL_RenderSetLogicalSize keeps the shape, with
+  * bars at the sides or at the top and bottom only where the shape of the window differs, and maps the
+  * mouse back to the picture. The picture fills the window at any size, up or down. With the option
+@@ -215,6 +266,9 @@ static int full_screen_on(void)
+ 
+ static void toggle_full_screen(void)
+ {
++#ifdef CM0102_IOS
++    return; /* iPadOS owns the one full-screen UIKit window. */
++#else
+     if (!window) return;
+     int full = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+     if (full ? SDL_SetWindowFullscreen(window, 0) : full_screen_on())
+@@ -222,6 +276,7 @@ static void toggle_full_screen(void)
+     update_scaling();
+     win_screen_dirty = 1;
+     display_report_event(full ? "full screen off" : "full screen on");
++#endif
+ }
+ 
+ /* Remember the window (option remember_window): window.txt in the user folder, beside settings.txt,
+@@ -245,6 +300,9 @@ static void window_file(char *path, size_t n)
+ 
+ void win_save_window(void)
+ {
++#ifdef CM0102_IOS
++    return;
++#else
+     char report[1100];
+     if (window) display_report_write("at quit", report, sizeof report, NULL);
+     if (!window || !options_bool(OPT_REMEMBER_WINDOW)) return;
+@@ -257,6 +315,7 @@ void win_save_window(void)
+     fprintf(f, "%d %d %d %d %d\n", win_x, win_y, win_w, win_h, full);
+     fclose(f);
+     fprintf(stderr, "recomp: window saved %d %d %d %d %d\n", win_x, win_y, win_w, win_h, full);
++#endif
+ }
+ 
+ /* 1 when the stored window shows on a connected screen: its middle lies inside one. */
+@@ -340,6 +399,14 @@ static void short_screen_hint(void)
+ void win_video_init(void)
+ {
+     if (window) return;
++#ifdef CM0102_IOS
++    SDL_DisplayMode mode;
++    if (SDL_GetDesktopDisplayMode(0, &mode))
++        rt_fatal("iPadOS: no screen: %s", SDL_GetError());
++    window = SDL_CreateWindow("CM 01/02", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
++                              mode.w, mode.h, SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI);
++    if (!window) rt_fatal("iPadOS: SDL_CreateWindow: %s", SDL_GetError());
++#else
+     int x = SDL_WINDOWPOS_CENTERED, y = SDL_WINDOWPOS_CENTERED, w = (int)rt_screen_w, h = (int)rt_screen_h, full = 0;
+     int remembered = 0;
+     if (options_bool(OPT_REMEMBER_WINDOW)) {
+@@ -362,6 +429,7 @@ void win_video_init(void)
+     note_windowed();
+     if (full && full_screen_on()) fprintf(stderr, "recomp: full screen: %s\n", SDL_GetError());
+     fprintf(stderr, "recomp: window opened %d %d %d %d %d\n", win_x, win_y, win_w, win_h, full);
++#endif
+     renderer = SDL_CreateRenderer(window, -1, 0);
+     if (!renderer) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+     if (!renderer) rt_fatal("SDL_CreateRenderer: %s", SDL_GetError());
+@@ -370,12 +438,18 @@ void win_video_init(void)
+                                 (int)rt_screen_w, (int)rt_screen_h);
+     if (!texture) rt_fatal("SDL_CreateTexture: %s", SDL_GetError());
+     update_scaling();
++#ifdef CM0102_IOS
++    SDL_StopTextInput();
++#else
+     SDL_StartTextInput();
++#endif
+     opened_at = SDL_GetTicks64();
+     display_report_event("window opened");
+     char report[1100];
+     display_report_write("at start", report, sizeof report, NULL);
++#ifndef CM0102_IOS
+     short_screen_hint();
++#endif
+ }
+ 
+ /* The frame into the window's back buffer, without the present. */
+@@ -390,10 +464,14 @@ static int draw_frame(void)
+         SDL_RenderSetScale(renderer, (float)work_k, (float)work_k);
+         names_draw(renderer);
+         SDL_SetRenderTarget(renderer, NULL);
++        /* Overlay text can leave a coloured pen selected. Bars stay black. */
++        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+         SDL_RenderClear(renderer);
+         SDL_RenderCopy(renderer, work, NULL, NULL);
+     } else {
+         if (work) SDL_SetTextureScaleMode(texture, SDL_ScaleModeLinear);   /* the target failed: no uneven letters */
++        /* Overlay text can leave a coloured pen selected. Bars stay black. */
++        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+         SDL_RenderClear(renderer);
+         SDL_RenderCopy(renderer, texture, NULL, NULL);
+         names_draw(renderer);
+@@ -726,12 +804,20 @@ static void handle_event(SDL_Event *e)
+         update_scaling();
+         win_screen_dirty = 1;
+         break;
++#ifdef CM0102_IOS
++    case SDL_APP_WILLENTERBACKGROUND:
++        ios_hold_cancel();
++        break;
++#endif
+     case SDL_QUIT:
+         win_save_window();
+         if (rt_on_fatal) rt_on_fatal();
+         SDL_Quit();
+         exit(0);
+     case SDL_MOUSEMOTION:
++#ifdef CM0102_IOS
++        if (e->motion.which == SDL_TOUCH_MOUSEID) ios_hold_motion(e->motion.x, e->motion.y);
++#endif
+         if (key_click.on) { key_click.real_x = e->motion.x; key_click.real_y = e->motion.y; break; }
+         post_mouse(WM_MOUSEMOVE, e->motion.x, e->motion.y);
+         break;
+@@ -744,10 +830,28 @@ static void handle_event(SDL_Event *e)
+         }
+         uint32_t bit = e->button.button == SDL_BUTTON_LEFT ? 1u : e->button.button == SDL_BUTTON_RIGHT ? 2u : 0u;
+         if (!bit) break;
++#ifdef CM0102_IOS
++        if (e->button.which == SDL_TOUCH_MOUSEID && bit == 1) {
++            if (down) {
++                ios_hold_cancel();
++                ios_hold.held = 1;
++                ios_hold.x = e->button.x;
++                ios_hold.y = e->button.y;
++                ios_hold.at = SDL_GetTicks64();
++            } else {
++                if (ios_hold.right) bit = 2;
++                memset(&ios_hold, 0, sizeof ios_hold);
++            }
++        }
++#endif
+         if (down) buttons |= (int)bit; else buttons &= ~(int)bit;
+         if (key_click.on) break;               /* the click of a key runs: drop the event, keep the button state */
+         uint32_t msg = bit == 1 ? (down ? WM_LBUTTONDOWN : WM_LBUTTONUP) : (down ? WM_RBUTTONDOWN : WM_RBUTTONUP);
+         post_mouse(msg, e->button.x, e->button.y);
++#ifdef CM0102_IOS
++        /* A tap can reopen the keyboard after the user has dismissed it. */
++        if (!down && bit == 1) ios_text_wanted = -1;
++#endif
+         break;
+     }
+     case SDL_MOUSEWHEEL:
+@@ -800,8 +904,18 @@ static void handle_event(SDL_Event *e)
+             display_report_event("moved to another screen");
+         }
+         if (e->window.event == SDL_WINDOWEVENT_MOVED) note_windowed();
+-        if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) win_sound_focus(0);
+-        if (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) win_sound_focus(1);
++        if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
++            win_sound_focus(0);
++#ifdef CM0102_IOS
++            ios_hold_cancel();
++#endif
++        }
++        if (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
++            win_sound_focus(1);
++#ifdef CM0102_IOS
++            ios_text_wanted = -1;
++#endif
++        }
+         break;
+     }
+ }
+@@ -917,9 +1031,15 @@ void win_poll_events(void)
+     if (now - last_poll < 2) return;              /* the game pumps very often; SDL needs less */
+     last_poll = now;
+     end_click_for_key();
++#ifdef CM0102_IOS
++    sync_ios_keyboard();
++#endif
+     SDL_Event e;
+     while (SDL_PollEvent(&e))
+         handle_event(&e);
++#ifdef CM0102_IOS
++    ios_hold_poll(SDL_GetTicks64());
++#endif
+     if (window) run_script();
+ }
+ 

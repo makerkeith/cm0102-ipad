@@ -1,0 +1,106 @@
+diff --git a/src/video/uikit/SDL_uikitappdelegate.h b/src/video/uikit/SDL_uikitappdelegate.h
+index df3ff0f..4a279ef 100644
+--- a/src/video/uikit/SDL_uikitappdelegate.h
++++ b/src/video/uikit/SDL_uikitappdelegate.h
+@@ -21,6 +21,9 @@
+ 
+ #import <UIKit/UIKit.h>
+ 
++/* CM0102_IPADOS27_SCENE_PATCH: scene used by the SDL2 UIKit window. */
++UIWindowScene *CM0102_WindowScene(void);
++
+ @interface SDLLaunchScreenController : UIViewController
+ 
+ - (instancetype)init;
+diff --git a/src/video/uikit/SDL_uikitappdelegate.m b/src/video/uikit/SDL_uikitappdelegate.m
+index 31b114a..9b0c2a9 100644
+--- a/src/video/uikit/SDL_uikitappdelegate.m
++++ b/src/video/uikit/SDL_uikitappdelegate.m
+@@ -366,7 +366,7 @@ + (NSString *)getAppDelegateClassName
+     /* subclassing notice: when you subclass this appdelegate, make sure to add
+      * a category to override this method and return the actual name of the
+      * delegate */
+-    return @"SDLUIKitDelegate";
++    return @"CM0102SceneDelegate"; /* CM0102_IPADOS27_SCENE_PATCH */
+ }
+ 
+ - (void)hideLaunchScreen
+@@ -470,7 +470,7 @@ - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(
+                         SDL_IdleTimerDisabledChanged, NULL);
+ 
+     SDL_SetMainReady();
+-    [self performSelector:@selector(postFinishLaunch) withObject:nil afterDelay:0.0];
++    /* UIScene will call postFinishLaunch after its windowScene is connected. */
+ 
+     return YES;
+ }
+@@ -527,6 +527,49 @@ - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url sourceAppl
+ 
+ @end
+ 
++
++/* CM0102_IPADOS27_SCENE_PATCH: small UIScene bootstrap for the pinned SDL2.
++ * This is a proof of concept. A full integration must also migrate app/scene
++ * background/foreground, URL and resize handling in SDL's UIKit layer.
++ */
++static UIWindowScene *cm0102_active_scene = nil;
++static BOOL cm0102_main_started = NO;
++
++UIWindowScene *CM0102_WindowScene(void)
++{
++    return cm0102_active_scene;
++}
++
++@interface CM0102SceneDelegate : SDLUIKitDelegate <UIWindowSceneDelegate>
++@end
++
++@implementation CM0102SceneDelegate
++- (UISceneConfiguration *)application:(UIApplication *)application
++    configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession
++                                  options:(UISceneConnectionOptions *)options
++{
++    UISceneConfiguration *config = [[UISceneConfiguration alloc]
++        initWithName:@"CM0102Scene" sessionRole:connectingSceneSession.role];
++    config.delegateClass = [CM0102SceneDelegate class];
++    return config;
++}
++
++- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
++                                    options:(UISceneConnectionOptions *)connectionOptions
++{
++    if (![scene isKindOfClass:[UIWindowScene class]]) {
++        return;
++    }
++    if (cm0102_main_started) {
++        return;
++    }
++    cm0102_active_scene = (UIWindowScene *)scene;
++    cm0102_main_started = YES;
++    // Run the original SDL main after the scene has been connected to UIKit.
++    [self performSelector:@selector(postFinishLaunch) withObject:nil afterDelay:0.0];
++}
++@end
++
+ #endif /* SDL_VIDEO_DRIVER_UIKIT */
+ 
+ /* vi: set ts=4 sw=4 expandtab: */
+diff --git a/src/video/uikit/SDL_uikitwindow.m b/src/video/uikit/SDL_uikitwindow.m
+index 0e0ea05..c6351d0 100644
+--- a/src/video/uikit/SDL_uikitwindow.m
++++ b/src/video/uikit/SDL_uikitwindow.m
+@@ -207,7 +207,14 @@ int UIKit_CreateWindow(_THIS, SDL_Window *window)
+ 
+         /* ignore the size user requested, and make a fullscreen window */
+         /* !!! FIXME: can we have a smaller view? */
+-        uiwindow = [[SDL_uikitwindow alloc] initWithFrame:data.uiscreen.bounds];
++        /* CM0102_IPADOS27_SCENE_PATCH: attach the main SDL window to its scene. */
++        UIWindowScene *connectedScene = CM0102_WindowScene();
++        if (data.uiscreen == [UIScreen mainScreen] && connectedScene != nil) {
++            uiwindow = [[SDL_uikitwindow alloc] initWithWindowScene:connectedScene];
++            uiwindow.frame = connectedScene.coordinateSpace.bounds;
++        } else {
++            uiwindow = [[SDL_uikitwindow alloc] initWithFrame:data.uiscreen.bounds];
++        }
+ 
+         /* put the window on an external display if appropriate. */
+         if (data.uiscreen != [UIScreen mainScreen]) {

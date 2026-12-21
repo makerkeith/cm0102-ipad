@@ -1,0 +1,12 @@
+# Only reviewed public files belong here.
+*
+!.gitignore
+!README.md
+!LICENSE
+!SDL-LICENSE.txt
+!Info.plist.in
+!ipad.patch
+!sdl-uikit.patch
+!setup.sh
+!import_data.py
+!seasons.sha256
